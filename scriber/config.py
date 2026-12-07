@@ -36,7 +36,8 @@ log = logging.getLogger(__name__)
 FIXED_DEFAULTS: dict[str, str] = {
     "DISCORD_TOKEN": "",
     "DISCORD_GUILD_ID": "",
-    "TRANSCRIBE_ENGINE": "whisper",
+    # Gradium when its key is set; local Whisper otherwise (and on any failure).
+    "TRANSCRIBE_ENGINE": "gradium",
     "WHISPER_MODEL": "base",
     "WHISPER_LANGUAGE": "auto",
     "WHISPER_DEVICE": "cpu",
@@ -46,10 +47,6 @@ FIXED_DEFAULTS: dict[str, str] = {
     "VOXTRAL_API_KEY": "",
     "VOXTRAL_MODEL": "voxtral-mini-latest",
     "VOXTRAL_BASE_URL": "https://api.mistral.ai",
-    # Reading dashboard chat messages aloud in the voice channel (Voxtral TTS,
-    # through the Voxtral key and base URL above).
-    "TTS_MODEL": "voxtral-mini-tts-3-0",
-    "TTS_VOICE": "voice_478",
     "ELEVENLABS_API_KEY": "",
     "ELEVENLABS_MODEL": "scribe_v2",
     "ELEVENLABS_BASE_URL": "https://api.elevenlabs.io",
@@ -57,6 +54,17 @@ FIXED_DEFAULTS: dict[str, str] = {
     "GOOGLE_SPEECH_PROJECT": "",
     "GOOGLE_SPEECH_LOCATION": "eu",
     "GOOGLE_SPEECH_MODEL": "chirp_3",
+    # One key, or several separated by commas: tried in order (scriber.gradium).
+    "GRADIUM_API_KEY": "",
+    "GRADIUM_MODEL": "default",
+    "GRADIUM_BASE_URL": "https://api.gradium.ai/api",
+    # Reading dashboard chat messages aloud in the voice channel: "voxtral"
+    # (Voxtral TTS with the Voxtral key, TTS_MODEL + TTS_VOICE) or "gradium"
+    # (Gradium TTS with the Gradium key, GRADIUM_TTS_VOICE).
+    "TTS_PROVIDER": "gradium",
+    "TTS_MODEL": "voxtral-mini-tts-3-0",
+    "TTS_VOICE": "voice_478",
+    "GRADIUM_TTS_VOICE": "Bla6SbVMczYnOhfK",
     "ADMIN_USERNAME": "admin",
     "ADMIN_PASSWORD": "change-me",
     "WEB_HOST": "0.0.0.0",
@@ -94,8 +102,6 @@ FIXED_EDITABLE_KEYS: set[str] = {
     "VOXTRAL_API_KEY",
     "VOXTRAL_MODEL",
     "VOXTRAL_BASE_URL",
-    "TTS_MODEL",
-    "TTS_VOICE",
     "ELEVENLABS_API_KEY",
     "ELEVENLABS_MODEL",
     "ELEVENLABS_BASE_URL",
@@ -103,6 +109,13 @@ FIXED_EDITABLE_KEYS: set[str] = {
     "GOOGLE_SPEECH_PROJECT",
     "GOOGLE_SPEECH_LOCATION",
     "GOOGLE_SPEECH_MODEL",
+    "GRADIUM_API_KEY",
+    "GRADIUM_MODEL",
+    "GRADIUM_BASE_URL",
+    "TTS_PROVIDER",
+    "TTS_MODEL",
+    "TTS_VOICE",
+    "GRADIUM_TTS_VOICE",
     "ADMIN_USERNAME",
     "ADMIN_PASSWORD",
 }
@@ -115,6 +128,7 @@ FIXED_SECRET_KEYS: set[str] = {
     "VOXTRAL_API_KEY",
     "ELEVENLABS_API_KEY",
     "GOOGLE_SPEECH_API_KEY",
+    "GRADIUM_API_KEY",
     "SMTP_PASSWORD",
 }
 
@@ -127,6 +141,7 @@ _ENDPOINT_KEYS: dict[str, str] = {
     "SUMMARY_BASE_URL": "SUMMARY_API_KEY",
     "VOXTRAL_BASE_URL": "VOXTRAL_API_KEY",
     "ELEVENLABS_BASE_URL": "ELEVENLABS_API_KEY",
+    "GRADIUM_BASE_URL": "GRADIUM_API_KEY",
     # Becomes part of the Google endpoint's host name.
     "GOOGLE_SPEECH_LOCATION": "GOOGLE_SPEECH_API_KEY",
 }
@@ -231,7 +246,7 @@ class ProviderConfig:
 class SttProviderConfig:
     """Settings for one cloud speech-to-text provider (transcript regeneration)."""
 
-    kind: str  # "voxtral" | "elevenlabs" | "google"
+    kind: str  # "voxtral" | "elevenlabs" | "google" | "gradium"
     api_key: str
     model: str
     base_url: str = ""
@@ -273,8 +288,8 @@ class Config:
     discord_guild_id: str
     summary_providers: list[ProviderConfig]
     #: Engine transcribing meetings live: "whisper" (local) or a cloud engine
-    #: id ("voxtral" | "elevenlabs" | "google"). Cloud engines fall back to
-    #: local Whisper when unconfigured or failing.
+    #: id ("voxtral" | "elevenlabs" | "google" | "gradium", the default). Cloud
+    #: engines fall back to local Whisper when unconfigured or failing.
     transcribe_engine: str
     whisper_model: str
     whisper_language: str
@@ -283,10 +298,14 @@ class Config:
     audio_keep: bool
     audio_retention_days: int
     stt_providers: dict[str, SttProviderConfig]
-    #: Voxtral TTS model and voice (preset slug/id or a saved voice id) used to
-    #: read dashboard chat messages aloud; the Voxtral provider gives the key.
+    #: Service reading dashboard chat messages aloud: "voxtral" or "gradium";
+    #: the matching entry of ``stt_providers`` gives its key and base URL.
+    tts_provider: str
+    #: Voxtral TTS model and voice (preset slug/id or a saved voice id).
     tts_model: str
     tts_voice: str
+    #: Gradium voice id (catalog or custom voice).
+    gradium_tts_voice: str
     admin_username: str
     admin_password: str
     web_host: str
@@ -409,7 +428,8 @@ class ConfigManager:
             discord_token=fixed["DISCORD_TOKEN"],
             discord_guild_id=fixed["DISCORD_GUILD_ID"],
             summary_providers=self._parse_providers(sources),
-            transcribe_engine=fixed["TRANSCRIBE_ENGINE"].strip().lower() or "whisper",
+            transcribe_engine=fixed["TRANSCRIBE_ENGINE"].strip().lower()
+            or FIXED_DEFAULTS["TRANSCRIBE_ENGINE"],
             whisper_model=fixed["WHISPER_MODEL"],
             whisper_language=fixed["WHISPER_LANGUAGE"],
             whisper_device=fixed["WHISPER_DEVICE"],
@@ -436,9 +456,18 @@ class ConfigManager:
                     project=fixed["GOOGLE_SPEECH_PROJECT"].strip(),
                     location=fixed["GOOGLE_SPEECH_LOCATION"].strip() or "eu",
                 ),
+                "gradium": SttProviderConfig(
+                    kind="gradium",
+                    api_key=fixed["GRADIUM_API_KEY"],
+                    model=fixed["GRADIUM_MODEL"].strip() or FIXED_DEFAULTS["GRADIUM_MODEL"],
+                    base_url=fixed["GRADIUM_BASE_URL"].strip(),
+                ),
             },
+            tts_provider=fixed["TTS_PROVIDER"].strip().lower() or FIXED_DEFAULTS["TTS_PROVIDER"],
             tts_model=fixed["TTS_MODEL"].strip() or FIXED_DEFAULTS["TTS_MODEL"],
             tts_voice=fixed["TTS_VOICE"].strip() or FIXED_DEFAULTS["TTS_VOICE"],
+            gradium_tts_voice=fixed["GRADIUM_TTS_VOICE"].strip()
+            or FIXED_DEFAULTS["GRADIUM_TTS_VOICE"],
             admin_username=fixed["ADMIN_USERNAME"],
             admin_password=fixed["ADMIN_PASSWORD"],
             web_host=fixed["WEB_HOST"],
@@ -565,8 +594,6 @@ class ConfigManager:
             "VOXTRAL_API_KEY",
             "VOXTRAL_MODEL",
             "VOXTRAL_BASE_URL",
-            "TTS_MODEL",
-            "TTS_VOICE",
             "ELEVENLABS_API_KEY",
             "ELEVENLABS_MODEL",
             "ELEVENLABS_BASE_URL",
@@ -574,6 +601,13 @@ class ConfigManager:
             "GOOGLE_SPEECH_PROJECT",
             "GOOGLE_SPEECH_LOCATION",
             "GOOGLE_SPEECH_MODEL",
+            "GRADIUM_API_KEY",
+            "GRADIUM_MODEL",
+            "GRADIUM_BASE_URL",
+            "TTS_PROVIDER",
+            "TTS_MODEL",
+            "TTS_VOICE",
+            "GRADIUM_TTS_VOICE",
             "ADMIN_USERNAME",
             "ADMIN_PASSWORD",
             "WEB_HOST",

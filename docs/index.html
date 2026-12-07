@@ -4,9 +4,9 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Scriber — self-hosted Discord meeting recorder & minutes bot</title>
-  <meta name="description" content="Scriber joins your Discord voice channel, records per-speaker audio, transcribes it locally with Whisper, and writes the meeting minutes with the AI provider of your choice. Self-hostable in one container." />
+  <meta name="description" content="Scriber joins your Discord voice channel, records per-speaker audio, transcribes it with Gradium or fully locally with Whisper, and writes the meeting minutes with the AI provider of your choice. Self-hostable in one container." />
   <meta property="og:title" content="Scriber — self-hosted Discord meeting recorder" />
-  <meta property="og:description" content="Records Discord voice meetings, transcribes them locally with Whisper, and writes the minutes. One container, all local." />
+  <meta property="og:description" content="Records Discord voice meetings, transcribes them with Gradium or locally with Whisper, and writes the minutes. One container." />
   <meta property="og:type" content="website" />
   <link rel="icon" href="favicon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="styles.css" />
@@ -65,10 +65,10 @@
         <h1>Discord meetings, <span class="accent-word">recorded &amp; written up</span>.</h1>
         <p class="tagline">
           Scriber joins your voice channel, records per-speaker audio, transcribes it
-          <strong>locally</strong> with Whisper (or the cloud engine you pick), and writes structured Markdown minutes.
+          with Gradium — or <strong>locally</strong> with Whisper, the automatic fallback — and writes structured Markdown minutes.
         </p>
         <p class="subline">
-          Self-hostable in a single container. By default audio never leaves your machine —
+          Self-hostable in a single container. With local Whisper, audio never leaves your machine —
           only the finished transcript is sent to the AI provider you choose (or to nothing
           at all, with a local model).
         </p>
@@ -83,7 +83,7 @@
           </a>
         </div>
         <div class="badges">
-          <span class="pill"><span class="dot"></span> Local transcription by default</span>
+          <span class="pill"><span class="dot"></span> Local transcription available</span>
           <span class="pill"><span class="dot"></span> One Docker/Podman container</span>
           <span class="pill"><span class="dot"></span> Anthropic · OpenAI · self-hosted</span>
           <span class="pill"><span class="dot"></span> Built-in admin dashboard</span>
@@ -109,7 +109,7 @@
           <div class="card">
             <div class="ico">🗣️</div>
             <h3>Transcription, your way</h3>
-            <p>Speech is transcribed on your own server with <a href="https://github.com/SYSTRAN/faster-whisper">faster-whisper</a> by default — or by Mistral Voxtral, ElevenLabs Scribe, or Google Chirp, with automatic fallback to local Whisper.</p>
+            <p>Speech is transcribed by Gradium (the default, once its key is set) or another cloud engine — Mistral Voxtral, ElevenLabs Scribe, Google Chirp — or on your own server with <a href="https://github.com/SYSTRAN/faster-whisper">faster-whisper</a>, which is also the automatic fallback.</p>
           </div>
           <div class="card">
             <div class="ico">🎧</div>
@@ -154,7 +154,7 @@
           <div class="card">
             <div class="ico">🔒</div>
             <h3>Private by design</h3>
-            <p>By default audio is transcribed locally and kept only on your server, with automatic expiration. With a self-hosted summary model, no meeting data leaves your machine at all.</p>
+            <p>Pick local Whisper and audio is transcribed on your server; kept audio stays there, with automatic expiration. With a self-hosted summary model, no meeting data leaves your machine at all.</p>
           </div>
         </div>
       </div>
@@ -172,7 +172,7 @@
           <div class="step">
             <div class="num">1</div>
             <h3><code>/scriber start</code></h3>
-            <p>Join your voice channel and run it. Scriber joins, posts the recording notice, and transcribes per-speaker audio while you talk — locally by default.</p>
+            <p>Join your voice channel and run it. Scriber joins, posts the recording notice, and transcribes per-speaker audio while you talk — with Gradium, or locally with Whisper.</p>
           </div>
           <div class="step">
             <div class="num">2</div>
@@ -197,14 +197,14 @@
         <div class="flow">
           <div class="flow-node"><div class="ico">🎙️</div><h4>Discord voice</h4><p>Per-speaker Opus audio</p></div>
           <div class="flow-arrow">→</div>
-          <div class="flow-node local"><div class="ico">💻</div><h4>Whisper (local)</h4><p>Transcribed on your server (default)</p></div>
+          <div class="flow-node local"><div class="ico">💻</div><h4>Gradium or Whisper</h4><p>Cloud by default, or on your server</p></div>
           <div class="flow-arrow">→</div>
           <div class="flow-node local"><div class="ico">📝</div><h4>Transcript</h4><p>Text saved to <code>data/</code></p></div>
           <div class="flow-arrow">→</div>
           <div class="flow-node"><div class="ico">✨</div><h4>AI summary</h4><p>Your provider → minutes</p></div>
         </div>
         <p class="flow-note">
-          <strong>By default, audio never leaves your machine.</strong> Only the finished transcript is sent
+          <strong>With local Whisper, audio never leaves your machine.</strong> Only the finished transcript is sent
           once to the summary provider you configure — and with a self-hosted model, not even that.
         </p>
       </div>
@@ -427,7 +427,7 @@ docker compose up -d
           <h2>Local-first, consent-first</h2>
         </div>
         <div class="feature-grid">
-          <div class="card"><div class="ico">🎧</div><h3>Audio stays put</h3><p>Voice is transcribed locally by default, and kept meeting audio stays on your server with an expiration you control (or disable keeping entirely for text-only).</p></div>
+          <div class="card"><div class="ico">🎧</div><h3>Audio stays put</h3><p>Voice can be transcribed entirely on your server with Whisper, and kept meeting audio stays on your server with an expiration you control (or disable keeping entirely for text-only).</p></div>
           <div class="card"><div class="ico">📤</div><h3>One outbound payload</h3><p>Only the finished transcript is sent, once, to your chosen summary provider. Use a local model and nothing leaves at all.</p></div>
           <div class="card"><div class="ico">🗑️</div><h3>Cancel means gone</h3><p><code>/scriber cancel</code> discards everything recorded so far. Delete a meeting from the dashboard to remove its files and row.</p></div>
         </div>

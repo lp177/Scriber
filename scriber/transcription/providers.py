@@ -8,6 +8,7 @@ Regeneration re-transcribes a meeting's archived speech segments (see
 - ``voxtral`` — Mistral's Voxtral audio transcription API.
 - ``elevenlabs`` — ElevenLabs Scribe speech-to-text API.
 - ``google`` — Google Cloud Speech-to-Text v2 (Chirp models).
+- ``gradium`` — Gradium speech-to-text (``/speech/asr``, one request per clip).
 
 Like the summarizer, the cloud engines use raw ``httpx`` (no provider SDKs by
 design). Each archived segment is transcribed separately so the rebuilt
@@ -18,14 +19,16 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import logging
+import re
 import time
 from typing import Awaitable, Callable
 
 import httpx
 import numpy as np
 
-from scriber import config
+from scriber import config, gradium
 from scriber.audio import pcm16_to_wav_bytes
 from scriber.config import SttProviderConfig
 
@@ -51,6 +54,16 @@ SAMPLE_RATE = 16_000
 #: sit near 0; local Whisper keeps its own VAD instead.
 SILENCE_PEAK_RMS = 300.0
 _FRAME_SAMPLES = SAMPLE_RATE // 50
+
+#: Languages Gradium's speech-to-text accepts (its API lists them when a
+#: request names none); anything else asks it to detect the language.
+GRADIUM_LANGUAGES: frozenset[str] = frozenset(
+    {"en", "fr", "de", "es", "pt", "ar", "hi", "ko", "ja", "pl", "sv", "fi", "no", "it", "nl"}
+)
+#: Gradium reports a refusal made before the stream as HTTP 500 with a plain
+#: text body "error from server <code>: <reason>": 1008 is a policy refusal
+#: (invalid audio…) and retrying it cannot help.
+_GRADIUM_POLICY_ERROR = re.compile(r"error from server 1008\b")
 
 #: Common local Whisper model profiles offered in the dashboard. Any other
 #: faster-whisper model name typed by the user works too.
@@ -92,6 +105,7 @@ def engine_catalog() -> list[dict]:
     voxtral = cfg.stt_providers["voxtral"]
     elevenlabs = cfg.stt_providers["elevenlabs"]
     google = cfg.stt_providers["google"]
+    gradium = cfg.stt_providers["gradium"]
     return [
         {
             "id": "whisper",
@@ -128,6 +142,14 @@ def engine_catalog() -> list[dict]:
             "requires": "GOOGLE_SPEECH_API_KEY + GOOGLE_SPEECH_PROJECT",
             "default_model": google.model or "chirp_3",
             "models": ["chirp_3", "chirp_2", "latest_long"],
+        },
+        {
+            "id": "gradium",
+            "label": "Gradium",
+            "ready": gradium.ready,
+            "requires": "GRADIUM_API_KEY",
+            "default_model": gradium.model or "default",
+            "models": ["default"],
         },
     ]
 
@@ -171,7 +193,7 @@ async def transcribe_segments(
     """
     if engine == "whisper":
         return await _whisper_segments(model, language, segments, progress)
-    if engine in ("voxtral", "elevenlabs", "google"):
+    if engine in _API_CALLERS:
         provider = config.get().stt_providers[engine]
         if not provider.ready:
             raise TranscriptionProviderError(
@@ -482,6 +504,64 @@ async def _google_one(
     return " ".join(parts)
 
 
+async def _gradium_one(
+    client: httpx.AsyncClient,
+    provider: SttProviderConfig,
+    model: str,
+    language: str,
+    segment: np.ndarray,
+) -> str:
+    """Gradium speech-to-text: the WAV clip as the raw body, NDJSON back.
+
+    The answer is a stream of JSON lines; the transcript is the ``text``
+    messages joined in order (``step`` lines carry voice-activity data only).
+    Several keys fail over (see :mod:`scriber.gradium`); when every key's plan
+    is full the failure is transient, when every key is refused it is not.
+    """
+    base = (provider.base_url or gradium.DEFAULT_BASE_URL).rstrip("/")
+    lang = language if language in GRADIUM_LANGUAGES else "any"
+    response = await gradium.post(
+        client,
+        provider.api_key,
+        f"{base}/speech/asr",
+        params={"json_config": json.dumps({"language": lang}), "model": model or "default"},
+        headers={"Content-Type": "audio/wav"},
+        content=pcm16_to_wav_bytes(segment),
+    )
+    problem = gradium.key_problem(response)
+    if problem == "full":
+        raise TransientProviderError(
+            f"gradium API has no free session on any key: {_http_detail(response)}",
+            _retry_after_seconds(response),
+        )
+    if problem == "key":
+        raise TranscriptionProviderError(
+            f"gradium API refused every key: HTTP {response.status_code}: {_http_detail(response)}"
+        )
+    if response.status_code >= 500 and _GRADIUM_POLICY_ERROR.search(response.text):
+        raise TranscriptionProviderError(
+            f"gradium API refused the request: {_http_detail(response)}"
+        )
+    _raise_for_status("gradium", response)
+    parts: list[str] = []
+    for line in response.text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            message = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(message, dict):
+            continue
+        if message.get("type") == "error":
+            raise TranscriptionProviderError(
+                f"gradium transcription failed: {message.get('message') or 'unknown error'}"
+            )
+        if message.get("type") == "text" and isinstance(message.get("text"), str):
+            parts.append(message["text"].strip())
+    return " ".join(part for part in parts if part)
+
+
 _API_CALLERS: dict[
     str,
     Callable[
@@ -491,4 +571,5 @@ _API_CALLERS: dict[
     "voxtral": _voxtral_one,
     "elevenlabs": _elevenlabs_one,
     "google": _google_one,
+    "gradium": _gradium_one,
 }

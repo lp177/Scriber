@@ -93,13 +93,33 @@ const FIELD_INFO = {
     label: "Voxtral — base URL",
     hint: "Mistral API base URL (default https://api.mistral.ai).",
   },
+  TTS_PROVIDER: {
+    label: "Read aloud — service",
+    hint: "Service reading dashboard chat messages aloud in the voice channel; it uses that service's API key above.",
+  },
   TTS_MODEL: {
     label: "Read aloud — Voxtral TTS model",
-    hint: "Model reading dashboard chat messages aloud in the voice channel (uses the Voxtral key above), e.g. voxtral-mini-tts-3-0.",
+    hint: "Voxtral model used when the service is Voxtral, e.g. voxtral-mini-tts-3-0.",
   },
   TTS_VOICE: {
-    label: "Read aloud — voice",
-    hint: "A Voxtral preset voice (pick one or type its id) or the id of a voice saved in your Mistral workspace.",
+    label: "Read aloud — Voxtral voice",
+    hint: "Voxtral voice used when the service is Voxtral: a preset (pick one or type its id) or the id of a voice saved in your Mistral workspace.",
+  },
+  GRADIUM_TTS_VOICE: {
+    label: "Read aloud — Gradium voice",
+    hint: "Gradium voice used when the service is Gradium: a catalog voice (pick one or type its id) or the id of one of your own voices.",
+  },
+  GRADIUM_API_KEY: {
+    label: "Gradium — API key",
+    hint: "Gradium API key — or several, separated by commas: they are tried in order, the next one taking over when a key is refused, out of credit or has no free session. Enables the Gradium transcription engine and Gradium read-aloud.",
+  },
+  GRADIUM_MODEL: {
+    label: "Gradium — model",
+    hint: "Speech-to-text model, e.g. default.",
+  },
+  GRADIUM_BASE_URL: {
+    label: "Gradium — base URL",
+    hint: "Gradium API base URL (default https://api.gradium.ai/api; eu.api.gradium.ai or us.api.gradium.ai pin a region).",
   },
   ELEVENLABS_API_KEY: {
     label: "ElevenLabs Scribe — API key",
@@ -229,13 +249,33 @@ const TTS_VOICES = [
   { id: "voice_3145", label: "Lotte — Dutch" },
 ];
 
+/** Gradium catalog voices suggested for GRADIUM_TTS_VOICE (any other voice id works too). */
+const GRADIUM_VOICES = [
+  { id: "Bla6SbVMczYnOhfK", label: "Marlowe — English (US)" },
+  { id: "0fvH6XAKvA748v2v", label: "Tiphaine — French" },
+  { id: "F7Iib4MAyHIRed0x", label: "Armand — French" },
+];
+
+/** Suggestion lists of the voice inputs, by key. */
+const VOICE_LISTS = { TTS_VOICE: TTS_VOICES, GRADIUM_TTS_VOICE: GRADIUM_VOICES };
+
 /** Options offered by the live transcription-engine select. */
 const ENGINE_OPTIONS = [
+  { value: "gradium", label: "Gradium (cloud — the default; local Whisper until its key is set)" },
   { value: "whisper", label: "Whisper (local — audio never leaves this server)" },
   { value: "voxtral", label: "Voxtral (Mistral AI cloud)" },
   { value: "elevenlabs", label: "ElevenLabs Scribe (cloud)" },
   { value: "google", label: "Google Speech-to-Text (cloud)" },
 ];
+
+/** Options of the read-aloud service select. */
+const TTS_PROVIDER_OPTIONS = [
+  { value: "gradium", label: "Gradium" },
+  { value: "voxtral", label: "Voxtral (Mistral AI)" },
+];
+
+/** Keys rendered as a select, with their options. */
+const SELECT_OPTIONS = { TRANSCRIBE_ENGINE: ENGINE_OPTIONS, TTS_PROVIDER: TTS_PROVIDER_OPTIONS };
 
 const AUDIO_KEEP_TIP =
   "When enabled, the mixed meeting audio is stored under the data directory " +
@@ -507,8 +547,8 @@ onUnmounted(() => {
 
     <form v-else class="settings-form" @submit.prevent="save">
       <template v-for="field in fields" :key="field.key">
-        <!-- Live transcription engine renders as a select. -->
-        <div v-if="field.key === 'TRANSCRIBE_ENGINE'" class="field-row">
+        <!-- Live transcription engine and read-aloud service render as selects. -->
+        <div v-if="SELECT_OPTIONS[field.key]" class="field-row">
           <label :for="`field-${field.key}`">{{ labelFor(field.key) }}</label>
           <div class="field-input">
             <select
@@ -517,7 +557,11 @@ onUnmounted(() => {
               :name="field.key"
               :disabled="!field.editable"
             >
-              <option v-for="option in ENGINE_OPTIONS" :key="option.value" :value="option.value">
+              <option
+                v-for="option in SELECT_OPTIONS[field.key]"
+                :key="option.value"
+                :value="option.value"
+              >
                 {{ option.label }}
               </option>
             </select>
@@ -588,10 +632,10 @@ onUnmounted(() => {
                 field.secret ? (field.value ? 'unchanged — ********' : 'not set') : placeholderFor(field.key)
               "
               :autocomplete="field.secret ? 'new-password' : 'off'"
-              :list="field.key === 'TTS_VOICE' ? 'tts-voices' : undefined"
+              :list="VOICE_LISTS[field.key] ? `voices-${field.key}` : undefined"
             />
-            <datalist v-if="field.key === 'TTS_VOICE'" id="tts-voices">
-              <option v-for="voice in TTS_VOICES" :key="voice.id" :value="voice.id">
+            <datalist v-if="VOICE_LISTS[field.key]" :id="`voices-${field.key}`">
+              <option v-for="voice in VOICE_LISTS[field.key]" :key="voice.id" :value="voice.id">
                 {{ voice.label }}
               </option>
             </datalist>
@@ -649,7 +693,7 @@ onUnmounted(() => {
           <button type="button" class="btn" @click="addProvider">+ Add provider</button>
         </aside>
 
-        <aside v-if="field.key === 'GOOGLE_SPEECH_MODEL'" class="provider-note">
+        <aside v-if="field.key === 'GRADIUM_BASE_URL'" class="provider-note">
           <p>
             <strong>Transcription engines</strong> re-transcribe the <em>saved audio</em> of a
             meeting from its detail page, producing extra transcript versions you can compare

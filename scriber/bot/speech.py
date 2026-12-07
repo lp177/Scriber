@@ -1,10 +1,16 @@
 """Read dashboard chat messages aloud in the meeting's voice channel.
 
-A message posted from the dashboard with "read aloud" on is synthesized by
-Mistral's Voxtral TTS (``/v1/audio/speech``, with the Voxtral API key and base
-URL of the settings, model ``TTS_MODEL``, voice ``TTS_VOICE``) and played by
-the bot in the voice channel it is recording, so the people in the call hear
-it without watching the chat. Like the other providers it uses raw ``httpx``.
+A message posted from the dashboard with "read aloud" on is synthesized by the
+service ``TTS_PROVIDER`` names and played by the bot in the voice channel it is
+recording, so the people in the call hear it without watching the chat:
+
+- ``voxtral`` — Mistral's Voxtral TTS (``/v1/audio/speech``, with the Voxtral
+  API key and base URL of the settings, model ``TTS_MODEL``, voice
+  ``TTS_VOICE``);
+- ``gradium`` — Gradium TTS (``/speech/tts``, with the Gradium API key and base
+  URL, voice ``GRADIUM_TTS_VOICE``).
+
+Like the other providers it uses raw ``httpx``.
 
 Each recording session owns one :class:`Speaker`: a small queue played one
 message at a time. Its progress is stored on the chat row (``tts``: queued →
@@ -27,7 +33,7 @@ from typing import TYPE_CHECKING
 import discord
 import httpx
 
-from scriber import config, database
+from scriber import config, database, gradium
 
 if TYPE_CHECKING:
     from scriber.bot.session import MeetingSession
@@ -38,12 +44,21 @@ log = logging.getLogger(__name__)
 REQUEST_TIMEOUT = 60.0
 #: Messages that may wait to be read aloud in one meeting.
 MAX_QUEUE = 5
-#: Mistral's list price for Voxtral TTS, in USD per 1,000 characters (estimate
-#: shown in the meeting's cost; a model without a known price is recorded as such).
+#: Waits before trying Gradium again when every key's plan is full, in seconds.
+GRADIUM_FULL_RETRIES: tuple[float, ...] = (2.0, 5.0)
+#: List prices of the TTS models, in USD per 1,000 characters (estimate shown
+#: in the meeting's cost; a model without a known price is recorded as such).
+#: Gradium bills 1 credit per character; its S plan sells 900k credits for $39.
 PRICE_PER_1K_CHARS: dict[str, float] = {
     "voxtral-mini-tts-2603": 0.016,
     "voxtral-mini-tts-latest": 0.016,
     "voxtral-mini-tts-3-0": 0.016,
+    "gradium-default": 0.0433,
+}
+#: The TTS services, with the API key each one needs (for error messages).
+TTS_PROVIDER_KEYS: dict[str, str] = {
+    "voxtral": "a Mistral API key (Voxtral settings)",
+    "gradium": "a Gradium API key (Gradium settings)",
 }
 
 # Markdown markers read out loud as noise ("asterisk asterisk…").
@@ -55,10 +70,19 @@ class SpeechError(Exception):
     """A message cannot be read aloud."""
 
 
+def _tts_provider(cfg: config.Config) -> str:
+    """The configured TTS service, or ``""`` when ``TTS_PROVIDER`` is unknown."""
+    return cfg.tts_provider if cfg.tts_provider in TTS_PROVIDER_KEYS else ""
+
+
 def unavailable_reason(session: "MeetingSession") -> str | None:
     """Why messages cannot be read aloud in this session right now, or ``None``."""
-    if not config.get().stt_providers["voxtral"].ready:
-        return "Reading aloud needs a Mistral API key (Voxtral settings)."
+    cfg = config.get()
+    provider = _tts_provider(cfg)
+    if not provider:
+        return f"Unknown TTS_PROVIDER {cfg.tts_provider!r} (use voxtral or gradium)."
+    if not cfg.stt_providers[provider].ready:
+        return f"Reading aloud needs {TTS_PROVIDER_KEYS[provider]}."
     voice_client = session.voice_client
     if voice_client is None or not voice_client.is_connected():
         return "The bot is not connected to the voice channel."
@@ -75,12 +99,26 @@ def spoken_text(author: str, content: str) -> str:
     return f"{author}: {text}"
 
 
-async def synthesize(text: str) -> tuple[bytes, str]:
-    """Synthesize ``text`` with Voxtral TTS; returns the audio (MP3) and the model."""
+async def synthesize(text: str) -> tuple[bytes, str, str]:
+    """Synthesize ``text`` with the configured service.
+
+    Returns the audio (any container ffmpeg reads), the provider name and the
+    model, as recorded in the meeting's usage.
+    """
     cfg = config.get()
+    provider = _tts_provider(cfg)
+    if not provider:
+        raise SpeechError(f"Unknown TTS_PROVIDER {cfg.tts_provider!r}.")
+    if not cfg.stt_providers[provider].ready:
+        raise SpeechError(f"Reading aloud needs {TTS_PROVIDER_KEYS[provider]}.")
+    if provider == "gradium":
+        return await _synthesize_gradium(cfg, text), "gradium", "gradium-default"
+    return await _synthesize_voxtral(cfg, text), "mistral", cfg.tts_model
+
+
+async def _synthesize_voxtral(cfg: config.Config, text: str) -> bytes:
+    """Voxtral TTS: JSON ``audio_data`` (base64 MP3), or the bytes themselves."""
     provider = cfg.stt_providers["voxtral"]
-    if not provider.ready:
-        raise SpeechError("No Mistral API key is configured.")
     base = (provider.base_url or "https://api.mistral.ai").rstrip("/")
     async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as client:
         response = await client.post(
@@ -101,14 +139,48 @@ async def synthesize(text: str) -> tuple[bytes, str]:
             f"Voxtral TTS returned HTTP {response.status_code}: {response.text[:300]}"
         )
     if response.headers.get("content-type", "").startswith("audio/"):
-        return response.content, cfg.tts_model
+        return response.content
     try:
         audio = base64.b64decode(response.json()["audio_data"])
     except (ValueError, KeyError, TypeError, binascii.Error) as exc:
         raise SpeechError("Voxtral TTS returned no audio.") from exc
     if not audio:
         raise SpeechError("Voxtral TTS returned no audio.")
-    return audio, cfg.tts_model
+    return audio
+
+
+async def _synthesize_gradium(cfg: config.Config, text: str) -> bytes:
+    """Gradium TTS: the raw audio (Ogg Opus) with ``only_audio``.
+
+    Several keys fail over (see :mod:`scriber.gradium`); when every key's plan
+    has no free session, it waits a little and tries again.
+    """
+    provider = cfg.stt_providers["gradium"]
+    base = (provider.base_url or gradium.DEFAULT_BASE_URL).rstrip("/")
+    async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as client:
+        for wait in (*GRADIUM_FULL_RETRIES, None):
+            response = await gradium.post(
+                client,
+                provider.api_key,
+                f"{base}/speech/tts",
+                json={
+                    "text": text,
+                    "voice_id": cfg.gradium_tts_voice,
+                    "output_format": "opus",
+                    "model_name": "default",
+                    "only_audio": True,
+                },
+            )
+            if wait is None or gradium.key_problem(response) != "full":
+                break
+            await asyncio.sleep(wait)
+    if response.status_code >= 400:
+        raise SpeechError(
+            f"Gradium TTS returned HTTP {response.status_code}: {response.text[:300]}"
+        )
+    if not response.headers.get("content-type", "").startswith("audio/") or not response.content:
+        raise SpeechError("Gradium TTS returned no audio.")
+    return response.content
 
 
 class Speaker:
@@ -155,12 +227,12 @@ class Speaker:
 
     async def _speak(self, row_id: int, author: str, content: str) -> None:
         text = spoken_text(author, content)
-        audio, model = await synthesize(text)
+        audio, provider, model = await synthesize(text)
         price = PRICE_PER_1K_CHARS.get(model)
         database.record_usage(
             self._session.meeting_id,
             "tts",
-            provider="mistral",
+            provider=provider,
             model=model,
             cost_usd=len(text) / 1000 * price if price is not None else None,
             label=author,

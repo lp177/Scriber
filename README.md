@@ -4,7 +4,7 @@
 
 <h1 align="center">Scriber</h1>
 
-<p align="center"><em>Records your Discord voice meetings, transcribes them locally with Whisper, and writes the minutes.</em></p>
+<p align="center"><em>Records your Discord voice meetings, transcribes them with Gradium or locally with Whisper, and writes the minutes.</em></p>
 
 <p align="center">
   <a href="https://lp177.github.io/Scriber/"><strong>Website</strong></a> ·
@@ -17,8 +17,10 @@
 </p>
 
 Scriber is a **self-hostable Discord meeting-recording bot**. It joins a voice
-channel, records the conversation, **transcribes it locally** on your server
-with [Whisper](https://github.com/SYSTRAN/faster-whisper), and sends only the
+channel, records the conversation, transcribes it with Gradium's speech-to-text
+(the default) or **locally** on your server with
+[Whisper](https://github.com/SYSTRAN/faster-whisper) (used until a Gradium key is
+set, and as the automatic fallback), and sends only the
 finished transcript to an AI provider of your choice (Anthropic, OpenAI, or
 any self-hosted OpenAI-compatible endpoint) to produce structured meeting
 minutes. A built-in **Vue 3 admin dashboard** lets you browse meetings, read
@@ -27,7 +29,7 @@ transcripts and summaries, and change settings — all from one container.
 ## Features
 
 - 🔴 One-command recording: `/scriber start`, `/scriber stop`, `/scriber cancel` (also in the right-click → Apps menu)
-- 🗣️ Per-speaker transcription with timestamps — **locally** (faster-whisper, the default) or via a cloud STT engine (Mistral **Voxtral**, **ElevenLabs Scribe**, **Google Chirp**) with automatic fallback to local Whisper
+- 🗣️ Per-speaker transcription with timestamps — by **Gradium** (the default) or another cloud STT engine (Mistral **Voxtral**, **ElevenLabs Scribe**, **Google Chirp**), or **locally** with faster-whisper, which is always the automatic fallback
 - 🤖 Meeting minutes via Anthropic, OpenAI, or a self-hosted model (Ollama, vLLM, LM Studio, LocalAI)
 - 📢 Automatic **recording notice** posted in the voice channel's chat so everyone knows recording started, what happens with the audio, and how to opt out (leave the channel)
 - 🎧 Optional **meeting audio keeping** (on by default): play or download each meeting's recording from the dashboard, with an automatic expiration you control (default 30 days, `0` = keep forever)
@@ -43,9 +45,10 @@ transcripts and summaries, and change settings — all from one container.
    recording, and posts a recording notice in that voice channel's own chat —
    the notice, the minutes and any fallback transcript are only ever posted
    there, wherever the command was typed. Audio is segmented per speaker and transcribed
-   while the meeting is running — locally with Whisper by default, or by the
-   cloud engine you picked with `TRANSCRIBE_ENGINE` (the notice says which,
-   and the bot falls back to local Whisper if the cloud API fails).
+   while the meeting is running — by Gradium by default (local Whisper until a
+   Gradium key is set), or by the engine you picked with `TRANSCRIBE_ENGINE`
+   (`whisper` keeps it local; the notice says which, and the bot falls back to
+   local Whisper if the cloud API fails).
 2. **`/scriber stop`** — Scriber leaves the channel, finishes transcribing the
    remaining audio, writes the transcript to disk, sends it to the configured
    summary provider, and posts the resulting Markdown minutes in the text
@@ -211,7 +214,7 @@ Whoever holds the dashboard can change where the provider API keys are sent.
 Two safeguards apply:
 
 - Changing a provider endpoint (`SUMMARY_BASE_URL_<n>`, `VOXTRAL_BASE_URL`,
-  `ELEVENLABS_BASE_URL`, `GOOGLE_SPEECH_LOCATION`) from the dashboard is refused
+  `ELEVENLABS_BASE_URL`, `GOOGLE_SPEECH_LOCATION`, `GRADIUM_BASE_URL`) from the dashboard is refused
   unless that provider's API key is entered again in the same save, so a stored
   key is never sent to a new server.
 - With `ALERT_EMAIL_TO` and `SMTP_HOST` set, Scriber e-mails a security alert
@@ -234,7 +237,7 @@ dashboard, so a hijacked dashboard can neither silence nor redirect the alerts.
 | `SUMMARY_MODEL_<n>` | `claude-opus-5-5` (as `_1`) | yes | model writing the minutes for provider *n* |
 | `SUMMARY_MEMORY_MODEL_<n>` | `claude-haiku-5-5` (as `_1`) | yes | cheaper model for the per-participant memory refresh; empty = same as `SUMMARY_MODEL_<n>` |
 | `SUMMARY_BASE_URL_<n>` | `https://api.anthropic.com` (as `_1`) | yes | base URL for provider *n* |
-| `TRANSCRIBE_ENGINE` | `whisper` | yes | live transcription engine: `whisper` (local) \| `voxtral` \| `elevenlabs` \| `google` (cloud engines fall back to local Whisper on failure) |
+| `TRANSCRIBE_ENGINE` | `gradium` | yes | live transcription engine: `gradium` \| `voxtral` \| `elevenlabs` \| `google` (cloud, falling back to local Whisper when unconfigured or failing) \| `whisper` (local) |
 | `WHISPER_MODEL` | `base` | yes | tiny/base/small/medium/large-v3… |
 | `WHISPER_LANGUAGE` | `en` | yes | default language code or `auto` (overridable per meeting — see below) |
 | `WHISPER_DEVICE` | `cpu` | no | cpu/cuda |
@@ -244,8 +247,6 @@ dashboard, so a hijacked dashboard can neither silence nor redirect the alerts.
 | `VOXTRAL_API_KEY` | *(empty)* | yes | Mistral API key — unlocks the Voxtral regeneration engine |
 | `VOXTRAL_MODEL` | `voxtral-mini-latest` | yes | Voxtral model ID — `voxtral-mini-transcribe-3-0` / `voxtral-small-transcribe-3-0` (Voxtral 3) for better accuracy |
 | `VOXTRAL_BASE_URL` | `https://api.mistral.ai` | yes | Mistral API base URL |
-| `TTS_MODEL` | `voxtral-mini-tts-3-0` | yes | Voxtral TTS model reading dashboard chat messages aloud in the voice channel (uses the Voxtral key) |
-| `TTS_VOICE` | `voice_478` | yes | Voxtral voice: a preset id (e.g. `voice_592` French, `voice_478` US English) or a saved voice id |
 | `ELEVENLABS_API_KEY` | *(empty)* | yes | ElevenLabs API key — unlocks the Scribe regeneration engine |
 | `ELEVENLABS_MODEL` | `scribe_v2` | yes | ElevenLabs speech-to-text model ID |
 | `ELEVENLABS_BASE_URL` | `https://api.elevenlabs.io` | yes | ElevenLabs API base URL |
@@ -253,6 +254,13 @@ dashboard, so a hijacked dashboard can neither silence nor redirect the alerts.
 | `GOOGLE_SPEECH_PROJECT` | *(empty)* | yes | Google Cloud project ID (required with the API key) |
 | `GOOGLE_SPEECH_LOCATION` | `eu` | yes | Speech-to-Text v2 region (`eu`, `us`, `global`, …) |
 | `GOOGLE_SPEECH_MODEL` | `chirp_3` | yes | Google speech model ID |
+| `GRADIUM_API_KEY` | *(empty)* | yes | Gradium API key, or several separated by commas (tried in order: the next one takes over when a key is refused, out of credit or has no free session) — unlocks the Gradium transcription engine and Gradium read-aloud |
+| `GRADIUM_MODEL` | `default` | yes | Gradium speech-to-text model |
+| `GRADIUM_BASE_URL` | `https://api.gradium.ai/api` | yes | Gradium API base URL (`https://eu.api.gradium.ai/api` / `https://us.api.gradium.ai/api` pin a region) |
+| `TTS_PROVIDER` | `gradium` | yes | service reading dashboard chat messages aloud in the voice channel: `voxtral` (Voxtral key) \| `gradium` (Gradium key) |
+| `TTS_MODEL` | `voxtral-mini-tts-3-0` | yes | Voxtral TTS model (when `TTS_PROVIDER=voxtral`) |
+| `TTS_VOICE` | `voice_478` | yes | Voxtral voice: a preset id (e.g. `voice_592` French, `voice_478` US English) or a saved voice id |
+| `GRADIUM_TTS_VOICE` | `Bla6SbVMczYnOhfK` | yes | Gradium voice (when `TTS_PROVIDER=gradium`): a catalog id (e.g. `0fvH6XAKvA748v2v` Tiphaine, French) or one of your voices |
 | `ADMIN_USERNAME` | `admin` | yes | dashboard login |
 | `ADMIN_PASSWORD` | `change-me` | yes | dashboard password |
 | `WEB_HOST` | `0.0.0.0` | no | web server bind address |
@@ -516,6 +524,7 @@ nothing is overwritten. Available engines:
 | **Voxtral** (Mistral AI) | cloud | `VOXTRAL_API_KEY` |
 | **ElevenLabs Scribe** | cloud | `ELEVENLABS_API_KEY` |
 | **Google Chirp** (Speech-to-Text v2) | cloud | `GOOGLE_SPEECH_API_KEY` + `GOOGLE_SPEECH_PROJECT` |
+| **Gradium** | cloud | `GRADIUM_API_KEY` |
 
 Cloud keys are configured in **Settings** (or `.env`) and audio segments are
 only sent to a cloud engine when you explicitly regenerate with it. Cloud
@@ -656,10 +665,11 @@ Rough guidance for CPU with `int8` compute:
   for a cloud engine, that speech audio is sent to that service), and the
   exact external AI target (host and model) the transcript will be sent to —
   so every participant can leave the channel before being recorded.
-- **With the default engine, audio is transcribed locally** (Whisper) and no
-  audio leaves your machine during the meeting. If you opt into a cloud
-  engine (`TRANSCRIBE_ENGINE`), speech segments are sent to that provider
-  while the meeting runs — announced in the recording notice.
+- **Audio leaves your machine only with a cloud engine.** The default engine
+  is Gradium: once `GRADIUM_API_KEY` is set, speech segments are sent to
+  Gradium while the meeting runs — announced in the recording notice. Without
+  a cloud key, or with `TRANSCRIBE_ENGINE=whisper`, audio is transcribed
+  locally (Whisper) and never leaves your machine.
 - **Meeting audio is kept on your server** when `AUDIO_KEEP` is on (the
   default) so you can replay it and regenerate transcripts; it expires
   automatically after `AUDIO_RETENTION_DAYS` (`0` = keep forever) and is

@@ -1,10 +1,10 @@
 """Live meeting transcription router: local Whisper or a cloud STT engine.
 
 ``TRANSCRIBE_ENGINE`` selects which engine transcribes speech segments while a
-meeting is running: ``whisper`` (local, the default — nothing leaves the
-machine) or one of the cloud engines from
-:mod:`scriber.transcription.providers` (``voxtral`` / ``elevenlabs`` /
-``google``). The value is read live on every segment, so a dashboard change
+meeting is running: ``whisper`` (local — nothing leaves the machine) or one of
+the cloud engines from :mod:`scriber.transcription.providers` (``voxtral`` /
+``elevenlabs`` / ``google`` / ``gradium``, the default — which means local
+Whisper until a Gradium key is set). The value is read live on every segment, so a dashboard change
 applies immediately.
 
 A meeting must never lose speech because a provider is down: any cloud
@@ -32,6 +32,7 @@ ENGINE_LABELS: dict[str, str] = {
     "voxtral": "Voxtral (Mistral AI)",
     "elevenlabs": "ElevenLabs Scribe",
     "google": "Google Speech-to-Text",
+    "gradium": "Gradium",
 }
 
 
